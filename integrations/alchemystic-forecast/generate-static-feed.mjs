@@ -1,8 +1,10 @@
-import { mkdir, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { createProductionService } from './forecast-service.mjs';
+import { requireProfessionalStaticBuild, verifiedStaticSwissRuntime } from './static-swiss-runtime.mjs';
 
 export async function writeStaticForecast({ handler, outputDirectory }) {
   if (typeof handler !== 'function') throw new TypeError('A forecast request handler is required.');
@@ -58,11 +60,34 @@ function escapeHtml(value) {
   })[character]);
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
-  const outputDirectory = process.env.ALCHEMYSTIC_OUTPUT_DIR || 'dist';
-  const { feedPath } = await writeStaticForecast({
-    handler: createProductionService(),
+export async function writeProfessionalStaticForecast(env = process.env) {
+  const runtimeDirectory = requireProfessionalStaticBuild(env);
+  const sourceRevision = env.ALCHEMYSTIC_SOURCE_REVISION;
+  if (!/^[0-9a-f]{40}$/.test(sourceRevision ?? '')) {
+    throw new Error('Static forecast publication requires the exact repository revision.');
+  }
+  const runtime = await verifiedStaticSwissRuntime(runtimeDirectory);
+  const outputDirectory = env.ALCHEMYSTIC_OUTPUT_DIR || 'dist';
+  const result = await writeStaticForecast({
+    handler: createProductionService({
+      ...env,
+      SWETEST_BIN: runtime.binaryPath,
+      SWISSEPH_PATH: runtime.ephemerisPath,
+    }),
     outputDirectory,
   });
+  const provenance = {
+    schema: 'mystic-rebels.alchemystic-forecast-build.v1',
+    sourceRevision,
+    ...runtime.evidence,
+    feedSha256: createHash('sha256').update(await readFile(result.feedPath)).digest('hex'),
+    generatedAt: result.feed.generatedAt,
+  };
+  await writeFile(join(outputDirectory, 'provenance.json'), `${JSON.stringify(provenance)}\n`, 'utf8');
+  return result;
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
+  const { feedPath } = await writeProfessionalStaticForecast();
   console.log(`Wrote ${feedPath}`);
 }

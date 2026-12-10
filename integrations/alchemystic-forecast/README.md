@@ -98,7 +98,13 @@ Artifact Registry image name. The deployed container must receive
 secret `NATAL_CALCULATION_TOKEN`. Cloud Run supplies `PORT` automatically.
 
 `generate-static-feed.mjs` runs the same production service contract once and writes a Pages-ready
-artifact at `dist/api/alchemystic-forecast.json`. The public source repository runs it once daily,
+artifact at `dist/api/alchemystic-forecast.json`. Its Professional build requires the
+repository release variable `SWISS_EPHEMERIS_LICENSE_ACKNOWLEDGED=professional` and the
+reviewed Swiss source and data revisions. `dist/provenance.json` binds the generated feed
+to the source commit and exact native build. The Pages release verifies those files after
+deployment. The public source offer continues to cover the historical AGPL service.
+
+The public source repository schedules generation once daily,
 just after the Mystic Rebels calendar date changes, using a standard GitHub-hosted runner. Pushes
 that change the engine, workflow, or editorial records still regenerate it immediately. Store-approved interpretations belong in
 `editorial.json`; until an Aspect Arc has approved copy there, it remains available as factual

@@ -1,0 +1,71 @@
+name: Verify Professional forecast
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  forecast-parity:
+    name: Verify pinned Swiss build and forecast parity
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      SWISS_EPHEMERIS_LICENSE_ACKNOWLEDGED: professional
+      ALCHEMYSTIC_STATIC_SWISS_RUNTIME_DIR: ${{ runner.temp }}/forecast-swiss
+      ALCHEMYSTIC_EDITORIAL_PATH: ${{ github.workspace }}/integrations/alchemystic-forecast/editorial.json
+      ALCHEMYSTIC_SOURCE_URL: https://github.com/crossthelinellc/alchemystic-forecast-service
+      ALCHEMYSTIC_SOURCE_REVISION: ${{ github.sha }}
+      SWETEST_BIN: ${{ runner.temp }}/forecast-swiss/swisseph/swetest
+      SWISSEPH_PATH: ${{ runner.temp }}/forecast-swiss/ephe
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - run: node integrations/alchemystic-forecast/static-swiss-runtime.mjs
+      - run: node --test integrations/alchemystic-forecast/*.test.mjs
+      - name: Compare Professional output with the PR base
+        shell: bash
+        env:
+          BASE_REVISION: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/forecast-base" "$BASE_REVISION"
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { createHash } from 'node:crypto';
+          import { readFile } from 'node:fs/promises';
+          import { join } from 'node:path';
+          import { mock } from 'node:test';
+          import { pathToFileURL } from 'node:url';
+          import { writeProfessionalStaticForecast } from './integrations/alchemystic-forecast/generate-static-feed.mjs';
+
+          const scratch = process.env.RUNNER_TEMP;
+          const baseModules = join(scratch, 'forecast-base', 'integrations', 'alchemystic-forecast');
+          const baseGenerator = await import(pathToFileURL(join(baseModules, 'generate-static-feed.mjs')));
+          const baseService = await import(pathToFileURL(join(baseModules, 'forecast-service.mjs')));
+          mock.timers.enable({ apis: ['Date'], now: new Date('2026-11-02T16:00:40.887Z') });
+          const base = await baseGenerator.writeStaticForecast({
+            handler: baseService.createProductionService({
+              ...process.env,
+              ALCHEMYSTIC_EDITORIAL_PATH: join(baseModules, 'editorial.json'),
+            }),
+            outputDirectory: join(scratch, 'base-feed'),
+          });
+          const candidateDirectory = join(scratch, 'professional-feed');
+          const candidate = await writeProfessionalStaticForecast({
+            ...process.env,
+            ALCHEMYSTIC_OUTPUT_DIR: candidateDirectory,
+          });
+          const feed = await readFile(candidate.feedPath);
+          assert.deepEqual(feed, await readFile(base.feedPath));
+          const evidence = JSON.parse(await readFile(join(candidateDirectory, 'provenance.json'), 'utf8'));
+          assert.equal(evidence.licenseMode, 'professional');
+          assert.equal(evidence.sourceRevision, process.env.ALCHEMYSTIC_SOURCE_REVISION);
+          assert.equal(evidence.feedSha256, createHash('sha256').update(feed).digest('hex'));
+          console.log(JSON.stringify(evidence));
+          JS

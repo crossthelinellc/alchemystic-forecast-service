@@ -33,36 +33,23 @@ jobs:
         with:
           node-version: 24
 
-      - name: Build pinned Swiss Ephemeris
-        run: |
-          git clone https://github.com/aloistr/swisseph.git "$RUNNER_TEMP/swisseph"
-          git -C "$RUNNER_TEMP/swisseph" checkout 175e1fcb3108bcd5c0d146c803f51dcf23508012
-          make -C "$RUNNER_TEMP/swisseph" swetest
-
-      - name: Download and verify ephemeris data
-        run: |
-          mkdir -p "$RUNNER_TEMP/swisseph-ephe"
-          for file in sepl_18.se1 semo_18.se1 seas_18.se1; do
-            curl --fail --location --silent --show-error \
-              "https://raw.githubusercontent.com/aloistr/swisseph/85e65da01dce506bd0ec044ad3e39ab6d144d82b/ephe/${file}" \
-              --output "$RUNNER_TEMP/swisseph-ephe/${file}"
-          done
-          printf '%s  %s\n' \
-            'ca1393ceab3a44fbc895887cf789c68819ae6a1cbc9b22225872dbe4ccd99a66' "$RUNNER_TEMP/swisseph-ephe/sepl_18.se1" \
-            '1ca07bd67c24374d77226180c20a4f9996cba013697894810518e7eb582ca4f7' "$RUNNER_TEMP/swisseph-ephe/semo_18.se1" \
-            'a2cd8fc33807c78ca9a700c91c2e042258b12fc4796519e00781440b5ad8b2e2' "$RUNNER_TEMP/swisseph-ephe/seas_18.se1" \
-            | sha256sum --check --strict
+      - name: Build pinned Professional Swiss Ephemeris
+        env:
+          SWISS_EPHEMERIS_LICENSE_ACKNOWLEDGED: ${{ vars.SWISS_EPHEMERIS_LICENSE_ACKNOWLEDGED }}
+          ALCHEMYSTIC_STATIC_SWISS_RUNTIME_DIR: ${{ runner.temp }}/forecast-swiss
+        run: node integrations/alchemystic-forecast/static-swiss-runtime.mjs
 
       - name: Verify calculation engine
         env:
-          SWETEST_BIN: ${{ runner.temp }}/swisseph/swetest
-          SWISSEPH_PATH: ${{ runner.temp }}/swisseph-ephe
+          SWETEST_BIN: ${{ runner.temp }}/forecast-swiss/swisseph/swetest
+          SWISSEPH_PATH: ${{ runner.temp }}/forecast-swiss/ephe
         run: node --test integrations/alchemystic-forecast/*.test.mjs
 
-      - name: Generate static forecast feed
+      - name: Generate static forecast feed and provenance
         env:
-          SWETEST_BIN: ${{ runner.temp }}/swisseph/swetest
-          SWISSEPH_PATH: ${{ runner.temp }}/swisseph-ephe
+          SWISS_EPHEMERIS_LICENSE_ACKNOWLEDGED: ${{ vars.SWISS_EPHEMERIS_LICENSE_ACKNOWLEDGED }}
+          ALCHEMYSTIC_STATIC_SWISS_RUNTIME_DIR: ${{ runner.temp }}/forecast-swiss
+          ALCHEMYSTIC_SOURCE_REVISION: ${{ github.sha }}
           ALCHEMYSTIC_EDITORIAL_PATH: ${{ github.workspace }}/integrations/alchemystic-forecast/editorial.json
           ALCHEMYSTIC_SOURCE_URL: https://github.com/crossthelinellc/alchemystic-forecast-service
           ALCHEMYSTIC_OUTPUT_DIR: dist
@@ -86,6 +73,26 @@ jobs:
       - name: Deploy forecast feed
         id: deployment
         uses: actions/deploy-pages@v4
+      - name: Verify deployed commit and feed
+        env:
+          PAGE_URL: ${{ steps.deployment.outputs.page_url }}
+          EXPECTED_REVISION: ${{ github.sha }}
+        run: |
+          forecast="$RUNNER_TEMP/forecast.json"
+          provenance="$RUNNER_TEMP/provenance.json"
+          for attempt in 1 2 3 4 5; do
+            cache_key="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$attempt"
+            if curl --fail --silent --show-error --max-time 15 "${PAGE_URL%/}/provenance.json?verify=$cache_key" -o "$provenance" &&
+              curl --fail --silent --show-error --max-time 15 "${PAGE_URL%/}/api/alchemystic-forecast.json?verify=$cache_key" -o "$forecast" &&
+              hash="$(sha256sum "$forecast" | cut -d ' ' -f 1)" &&
+              jq -e --arg revision "$EXPECTED_REVISION" --arg feed_sha "$hash" \
+                '.sourceRevision == $revision and .licenseMode == "professional" and .version == "2.10.03" and .feedSha256 == $feed_sha' "$provenance"; then
+              exit 0
+            fi
+            sleep $((attempt * 5))
+          done
+          echo "The public Pages artifact does not match the reviewed forecast revision." >&2
+          exit 1
 
   notify-failure:
     if: ${{ always() && (needs.build.result == 'failure' || needs.deploy.result == 'failure') }}
