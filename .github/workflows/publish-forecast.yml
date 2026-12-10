@@ -24,6 +24,8 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      feed_sha: ${{ steps.forecast.outputs.feed_sha }}
     steps:
       - name: Check out corresponding source
         uses: actions/checkout@v6
@@ -46,6 +48,7 @@ jobs:
         run: node --test integrations/alchemystic-forecast/*.test.mjs
 
       - name: Generate static forecast feed and provenance
+        id: forecast
         env:
           SWISS_EPHEMERIS_LICENSE_ACKNOWLEDGED: ${{ vars.SWISS_EPHEMERIS_LICENSE_ACKNOWLEDGED }}
           ALCHEMYSTIC_STATIC_SWISS_RUNTIME_DIR: ${{ runner.temp }}/forecast-swiss
@@ -53,7 +56,10 @@ jobs:
           ALCHEMYSTIC_EDITORIAL_PATH: ${{ github.workspace }}/integrations/alchemystic-forecast/editorial.json
           ALCHEMYSTIC_SOURCE_URL: https://github.com/crossthelinellc/alchemystic-forecast-service
           ALCHEMYSTIC_OUTPUT_DIR: dist
-        run: node integrations/alchemystic-forecast/generate-static-feed.mjs
+        run: |
+          node integrations/alchemystic-forecast/generate-static-feed.mjs
+          hash="$(jq -er '.feedSha256 | select(test("^[0-9a-f]{64}$"))' dist/provenance.json)"
+          printf 'feed_sha=%s\n' "$hash" >> "$GITHUB_OUTPUT"
 
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
@@ -77,6 +83,7 @@ jobs:
         env:
           PAGE_URL: ${{ steps.deployment.outputs.page_url }}
           EXPECTED_REVISION: ${{ github.sha }}
+          EXPECTED_FEED_SHA: ${{ needs.build.outputs.feed_sha }}
         run: |
           forecast="$RUNNER_TEMP/forecast.json"
           provenance="$RUNNER_TEMP/provenance.json"
@@ -85,6 +92,7 @@ jobs:
             if curl --fail --silent --show-error --max-time 15 "${PAGE_URL%/}/provenance.json?verify=$cache_key" -o "$provenance" &&
               curl --fail --silent --show-error --max-time 15 "${PAGE_URL%/}/api/alchemystic-forecast.json?verify=$cache_key" -o "$forecast" &&
               hash="$(sha256sum "$forecast" | cut -d ' ' -f 1)" &&
+              test "$hash" = "$EXPECTED_FEED_SHA" &&
               jq -e --arg revision "$EXPECTED_REVISION" --arg feed_sha "$hash" \
                 '.sourceRevision == $revision and .licenseMode == "professional" and .version == "2.10.03" and .feedSha256 == $feed_sha' "$provenance"; then
               exit 0
