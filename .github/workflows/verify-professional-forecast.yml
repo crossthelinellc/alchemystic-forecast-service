@@ -13,12 +13,9 @@ jobs:
     timeout-minutes: 10
     env:
       SWISS_EPHEMERIS_LICENSE_ACKNOWLEDGED: professional
-      ALCHEMYSTIC_STATIC_SWISS_RUNTIME_DIR: ${{ runner.temp }}/forecast-swiss
       ALCHEMYSTIC_EDITORIAL_PATH: ${{ github.workspace }}/integrations/alchemystic-forecast/editorial.json
       ALCHEMYSTIC_SOURCE_URL: https://github.com/crossthelinellc/alchemystic-forecast-service
       ALCHEMYSTIC_SOURCE_REVISION: ${{ github.sha }}
-      SWETEST_BIN: ${{ runner.temp }}/forecast-swiss/swisseph/swetest
-      SWISSEPH_PATH: ${{ runner.temp }}/forecast-swiss/ephe
     steps:
       - uses: actions/checkout@v6
         with:
@@ -27,6 +24,14 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 24
+      - name: Configure temporary Swiss build paths
+        run: |
+          runtime="$RUNNER_TEMP/forecast-swiss"
+          {
+            printf 'ALCHEMYSTIC_STATIC_SWISS_RUNTIME_DIR=%s\n' "$runtime"
+            printf 'SWETEST_BIN=%s\n' "$runtime/swisseph/swetest"
+            printf 'SWISSEPH_PATH=%s\n' "$runtime/ephe"
+          } >> "$GITHUB_ENV"
       - run: node integrations/alchemystic-forecast/static-swiss-runtime.mjs
       - run: node --test integrations/alchemystic-forecast/*.test.mjs
       - name: Compare Professional output with the PR base
